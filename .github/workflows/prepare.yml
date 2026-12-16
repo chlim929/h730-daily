@@ -2,7 +2,9 @@ name: prepare
 
 on:
   schedule:
-    - cron: '45 22 * * *'  # 매일 07:45 KST
+    # GitHub 예약이 10시간 넘게 밀리기도 해서 매시간 건다. 07:30 KST 전이거나
+    # 오늘 카드가 이미 있으면 아래 gate 단계에서 바로 끝난다.
+    - cron: '45 * * * *'
   workflow_dispatch:
     inputs:
       date:
@@ -33,8 +35,9 @@ permissions:
   contents: write
   issues: write
 
+# publish 와 같은 그룹이면 밀린 prepare 예약이 대기 중인 publish 를 밀어낼 수 있어서 따로 둔다
 concurrency:
-  group: posts
+  group: prepare
   cancel-in-progress: false
 
 jobs:
@@ -44,16 +47,32 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Check if card is needed
+        id: gate
+        run: |
+          today=$(TZ=Asia/Seoul date +%F); now=$(TZ=Asia/Seoul date +%H%M)
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            if [ "$now" -lt 0730 ]; then
+              echo "레터 발송 전 ($now KST) — 건너뜀"; echo run=false >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            if [ -e "posts/$today.json" ] || [ -e "posts/done/$today.json" ]; then
+              echo "$today 카드 이미 있음 — 건너뜀"; echo run=false >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
+          echo run=true >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
         with:
           python-version: '3.12'
           cache: pip
       - name: Install
+        if: steps.gate.outputs.run == 'true'
         run: |
           pip install -r requirements.txt
           python -m playwright install --with-deps chromium
       # 제작기의 PNG 저장은 시스템에 설치된 폰트로 그린다
       - name: Install card fonts
+        if: steps.gate.outputs.run == 'true'
         run: |
           mkdir -p ~/.local/share/fonts ~/.config/fontconfig
           cp fonts/*.ttf ~/.local/share/fonts/
@@ -61,6 +80,7 @@ jobs:
           fc-cache -f
           fc-list : family weight | grep -E 'Gowun Dodum|Abril Fatface'
       - name: Make card
+        if: steps.gate.outputs.run == 'true'
         id: card
         working-directory: scripts
         run: python prepare.py ${{ inputs.dry_run && '--no-push' || '' }}
